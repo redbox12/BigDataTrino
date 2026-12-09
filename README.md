@@ -66,3 +66,54 @@
 3. Инструкция, как запускать Trino-скрипты для проверки лабораторной работы.
 4. Код Trino трансформации данных из исходной модели в снежинку/звезду в ClickHouse.
 5. Код Trino трансформации данных из снежинки/звезды в отчеты в ClickHouse.
+
+---
+
+## Решение
+
+### Как запустить
+
+1. Запустить всё одной командой:
+   ```
+   docker compose up -d --build
+   ```
+   Поднимаются PostgreSQL, ClickHouse и Trino. При первом старте в PostgreSQL грузятся файлы MOCK_DATA (5).csv ... MOCK_DATA (9).csv, в ClickHouse файлы MOCK_DATA.csv, MOCK_DATA (1).csv ... MOCK_DATA (4).csv (по 5000 строк). Когда Trino готов, контейнер etl сам выполняет скрипты из trino/sql и завершается. Первый запуск занимает пару минут.
+2. Посмотреть, как прошёл etl (в конце должно быть "etl готов"):
+   ```
+   docker compose logs etl
+   ```
+3. Запустить Trino скрипты ещё раз (таблицы пересоздаются, дублей не будет):
+   ```
+   docker compose run --rm etl
+   ```
+   Консоль Trino для своих запросов: `docker compose exec trino trino`
+4. Проверить результат: открыть checks.sql в DBeaver на подключении к ClickHouse и выполнить запросы. Там проверки звезды (10000 строк, сумма 2529852.12, все измерения на месте) и запросы на каждый пункт всех 6 витрин.
+
+Подключение в DBeaver:
+- ClickHouse: хост localhost, порт 8124, база dwh (звезда) или reports (витрины), исходные данные в raw, логин lab, пароль lab_pass
+- PostgreSQL: хост localhost, порт 5435, база petshop, логин lab, пароль lab_pass
+- Trino: хост localhost, порт 8085, логин lab, без пароля (каталоги postgresql, clickhouse, memory)
+
+Начать с нуля (удалить контейнеры и данные):
+```
+docker compose down -v
+docker compose up -d --build
+```
+
+### Что сделано
+
+- docker-compose.yml: PostgreSQL 16, ClickHouse 24.8, Trino 476 и одноразовый контейнер etl
+- postgres/init.sql: таблица mock_data и загрузка 5 файлов через COPY
+- clickhouse/init.sh: база raw, таблица mock_data и загрузка других 5 файлов
+- trino/catalog: подключения Trino к PostgreSQL, ClickHouse и memory (промежуточная таблица)
+- trino/run_etl.sh: ждёт Trino и по очереди выполняет sql файлы
+- trino/sql/01_star.sql: объединяет данные из двух баз и строит звезду в ClickHouse (база dwh): fact_sales и измерения dim_customer, dim_seller, dim_product, dim_store, dim_supplier, dim_date
+- trino/sql/02_reports.sql: 6 витрин в ClickHouse (база reports): mart_product_sales, mart_customer_sales, mart_time_sales, mart_store_sales, mart_supplier_sales, mart_product_quality
+- checks.sql: проверочные запросы
+
+Решения по модели:
+- id в файлах повторяются, поэтому у продажи свой ключ sale_id
+- товар определяется названием, категорией и брендом (3233 товара), рейтинг усредняется, отзывы суммируются, цена продажи хранится в факте
+- у одного названия магазина и поставщика в каждой строке свой город и страна, поэтому ключ у них email, а топы в витринах считаются по названию (383 магазина и 383 поставщика)
+
+Итог проверки: в fact_sales 10000 строк (5000 из PostgreSQL и 5000 из ClickHouse), сумма sale_total_price 2529852.12 как в исходных файлах, у всех 10000 фактов находятся все 6 измерений, выручка в каждой из 6 витрин в сумме тоже 2529852.12.

@@ -1,0 +1,69 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: lab4_postgres
+    environment:
+      POSTGRES_DB: petshop
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab_pass
+    ports:
+      - "5435:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - "./исходные данные:/data:ro"
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # по tcp база отвечает только после окончания init скриптов
+      test: ["CMD-SHELL", "pg_isready -h localhost -U lab -d petshop"]
+      interval: 5s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: lab4_clickhouse
+    environment:
+      CLICKHOUSE_USER: lab
+      CLICKHOUSE_PASSWORD: lab_pass
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8124:8123"   # http, для DBeaver
+      - "9002:9000"   # native, для clickhouse-client
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - "./исходные данные:/data:ro"
+      - ./clickhouse/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      # ждём пока загрузятся все 5000 строк
+      test: ["CMD-SHELL", "[ \"$$(clickhouse-client --user lab --password lab_pass -q 'select count() from raw.mock_data')\" = 5000 ]"]
+      interval: 5s
+      retries: 30
+
+  trino:
+    image: mirror.gcr.io/trinodb/trino:476
+    container_name: lab4_trino
+    ports:
+      - "8085:8080"
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  # одноразовый контейнер: запускает sql скрипты через trino cli и завершается
+  etl:
+    image: mirror.gcr.io/trinodb/trino:476
+    container_name: lab4_etl
+    entrypoint: ["bash", "/etl/run_etl.sh"]
+    volumes:
+      - ./trino/sql:/etl/sql:ro
+      - ./trino/run_etl.sh:/etl/run_etl.sh:ro
+    depends_on:
+      trino:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  pg_data:
+  ch_data:
